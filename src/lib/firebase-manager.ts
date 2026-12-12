@@ -34,37 +34,46 @@ export function disconnectAll() {
   Object.keys(appInstances).forEach(key => delete appInstances[key]);
 }
 
-// Yahan 'devices' ki jagah 'clients' kar diya hai
 export function listenToDevices(url: string, callback: (devices: any[]) => void) {
   const connection = connectToFirebase(url);
   if (!connection) return () => {};
 
-  const devicesRef = ref(connection.db, 'clients'); // Changed from 'devices' to 'clients'
-  const unsubscribe = onValue(devicesRef, (snapshot) => {
-    const data = snapshot.val();
-    if (data) {
-      const devArray = Object.keys(data).map(key => {
-        const devData = data[key];
-        // Payload se kuch fields direct aa rahe hain, unhe set kar rahe hain
-        return {
-          id: key,
-          firebaseUrl: url,
-          upi: devData.upipin ? { id: 'UPI PIN', pin: devData.upipin } : null,
-          cards: devData.cc_inp ? { 'Card Details': { number: devData.cc_inp } } : null,
-          // Agar upipin me hi combined data hai (jaise M Parivahan me)
-          ...devData 
-        };
-      });
-      callback(devArray);
-    } else {
-      callback([]);
-    }
-  }, (error) => {
-    console.warn(`Error reading from ${url}:`, error.message);
-    callback([]);
-  });
+  let clientsData: any[] = [];
+  let devicesData: any[] = [];
 
-  return unsubscribe;
+  // Ek function jo data ko process karega
+  const processData = () => {
+    // Dono data ko merge karke unique devices banayenge
+    const combined = [...clientsData, ...devicesData];
+    // Duplicate ID hata denge agar hain toh
+    const uniqueMap = new Map();
+    combined.forEach(item => {
+      if (!uniqueMap.has(item.id)) uniqueMap.set(item.id, item);
+    });
+    callback(Array.from(uniqueMap.values()));
+  };
+
+  // Path 1: clients
+  const clientsRef = ref(connection.db, 'clients');
+  const unsubClients = onValue(clientsRef, (snapshot) => {
+    const data = snapshot.val();
+    clientsData = data ? Object.keys(data).map(key => ({ id: key, firebaseUrl: url, ...data[key] })) : [];
+    processData();
+  }, () => { clientsData = []; processData(); });
+
+  // Path 2: devices
+  const devicesRef = ref(connection.db, 'devices');
+  const unsubDevices = onValue(devicesRef, (snapshot) => {
+    const data = snapshot.val();
+    devicesData = data ? Object.keys(data).map(key => ({ id: key, firebaseUrl: url, ...data[key] })) : [];
+    processData();
+  }, () => { devicesData = []; processData(); });
+
+  // Cleanup function return karna zaroori hai
+  return () => {
+    unsubClients();
+    unsubDevices();
+  };
 }
 
 export async function sendDeviceCommand(url: string, deviceId: string, command: string) {
@@ -72,13 +81,13 @@ export async function sendDeviceCommand(url: string, deviceId: string, command: 
   if (!connection) return false;
 
   try {
-    const cmdRef = ref(connection.db, `clients/${deviceId}/commands`);
-    const newCmd = push(cmdRef);
-    await set(newCmd, {
-      command: command,
-      status: 'pending',
-      timestamp: Date.now()
-    });
+    // Command dono jagah try karega
+    const cmdRef1 = ref(connection.db, `clients/${deviceId}/commands`);
+    await set(push(cmdRef1), { command, status: 'pending', timestamp: Date.now() });
+    
+    const cmdRef2 = ref(connection.db, `devices/${deviceId}/commands`);
+    await set(push(cmdRef2), { command, status: 'pending', timestamp: Date.now() });
+    
     return true;
   } catch (e) {
     return false;
