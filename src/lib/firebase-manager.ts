@@ -53,6 +53,7 @@ export function listenToDevices(url: string, callback: (devices: any[]) => void)
       callback([]);
     }
   }, (error) => {
+    // 402 ya permission error aane par app crash nahi hogi
     console.warn(`Error reading from ${url}:`, error.message);
     callback([]);
   });
